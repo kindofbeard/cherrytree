@@ -35,7 +35,7 @@
 #include "ct_logging.h"
 
 // GtkSourceView 5 removed begin/end_not_undoable_action
-#if GTK_SOURCE_CHECK_VERSION(5, 0, 0)
+#if CT_GTK_SOURCE_VIEW_IS_5
 #define CT_SOURCE_BUFFER_BEGIN_NOT_UNDOABLE(buf) /* no-op */
 #define CT_SOURCE_BUFFER_END_NOT_UNDOABLE(buf)   /* no-op */
 #else
@@ -321,7 +321,7 @@ void CtStorageXml::_nodes_to_xml(CtTreeIter* ct_tree_iter,
 
 
 // Remove the body from the XML file before parsing.
-// Last chance for a node file we definitely can't parse. 
+// Last chance for a node file we definitely can't parse.
 /*static*/std::unique_ptr<xmlpp::DomParser> CtStorageXml::get_parser_header_only(const fs::path &file_path)
 {
     auto parser = std::make_unique<xmlpp::DomParser>();
@@ -333,7 +333,24 @@ void CtStorageXml::_nodes_to_xml(CtTreeIter* ct_tree_iter,
     // Remove the file content, only keeps headers
     buffer = str::replace_xml_body(buffer, "<rich_text>PARSING ERROR</rich_text>");
 
-    (void)CtXmlHelper::safe_parse_memory(*parser, buffer);
+    bool parseOk = CtXmlHelper::safe_parse_memory(*parser, buffer);
+    if (not parseOk) {
+        // The file cannot be parsed even without its content
+        // (e.g. invalid characters in the node attributes); use a minimal
+        // placeholder node so that the document can still be opened
+        const std::string node_id = file_path.parent_path().filename().string();
+        const std::string placeholder_xml =
+            "<cherrytree><node unique_id=\"" + str::xml_escape(node_id) + "\" master_id=\"0\" "
+            "name=\"PARSING ERROR\" prog_lang=\"custom-colors\" tags=\"\" readonly=\"1\" "
+            "nosearch_me=\"0\" nosearch_ch=\"0\" custom_icon_id=\"0\" is_bold=\"0\" "
+            "foreground=\"\" ts_creation=\"0\" ts_lastsave=\"0\">"
+            "<rich_text>PARSING ERROR</rich_text></node></cherrytree>";
+        spdlog::error("!! node_xml_path: {} - using placeholder node", file_path.string());
+        parseOk = CtXmlHelper::safe_parse_memory(*parser, placeholder_xml);
+    }
+    if (not parseOk) {
+        throw std::runtime_error("xml parse fail (header only)");
+    }
 
     // Set the node read-only
     auto this_node = (xmlpp::Element*) parser->get_document()->get_root_node()->get_first_child("node");
@@ -476,7 +493,7 @@ Glib::RefPtr<Gtk::TextBuffer> CtStorageXmlHelper::create_buffer_and_widgets_from
 {
     Glib::RefPtr<Gtk::TextBuffer> pBuffer = _pCtMainWin->get_new_text_buffer();
     bool error{false};
-    #if !GTK_SOURCE_CHECK_VERSION(5, 0, 0)
+    #if !CT_GTK_SOURCE_VIEW_IS_5
     auto pGtkSourceBuffer = GTK_SOURCE_BUFFER(pBuffer->gobj());
     #endif
     CT_SOURCE_BUFFER_BEGIN_NOT_UNDOABLE(pGtkSourceBuffer);

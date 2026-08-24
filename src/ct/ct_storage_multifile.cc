@@ -602,11 +602,25 @@ bool CtStorageMultiFile::populate_treestore(const fs::path& dir_path, Glib::ustr
             if (not parsingOk)
             {
                 spdlog::error("node_xml_path: {} - Omiting file content", node_xml_path);
-                pParser = CtStorageXml::get_parser_header_only(node_xml_path);
+                try {
+                    pParser = CtStorageXml::get_parser_header_only(node_xml_path);
+                }
+                catch (std::exception& ex) {
+                    spdlog::error("node_xml_path: {} - unrecoverable, skipping node: {}", node_xml_path.string(), ex.what());
+                    if (error.empty()) error += _("The Following Nodes Could Not Be Parsed:");
+                    error += "\n" + node_xml_path.string();
+                    return;
+                }
             }
 
             xmlpp::Node* xml_node = pParser->get_document()->get_root_node()->get_first_child("node");
             auto xml_element = static_cast<xmlpp::Element*>(xml_node);
+            if (not xml_element) {
+                spdlog::error("node_xml_path: {} - missing node element, skipping node", node_xml_path.string());
+                if (error.empty()) error += _("The Following Nodes Could Not Be Parsed:");
+                error += "\n" + node_xml_path.string();
+                return;
+            }
             Gtk::TreeModel::iterator new_iter = CtStorageXmlHelper{_pCtMainWin}.node_from_xml(
                 xml_element,
                 sequence,

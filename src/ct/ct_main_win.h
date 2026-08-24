@@ -35,6 +35,13 @@
 #include <sigc++/signal.h>
 #include <sigc++/functors/slot.h>
 #include <gtksourceview/gtksource.h>
+// GtkSourceView 4.6 and earlier: GTK_SOURCE_CHECK_VERSION contains a (gint) cast
+// and cannot be used inside #if directives (compile error on e.g. Ubuntu 20.04)
+#if defined(GTK_SOURCE_MAJOR_VERSION) && GTK_SOURCE_MAJOR_VERSION >= 5
+#define CT_GTK_SOURCE_VIEW_IS_5 1
+#else
+#define CT_GTK_SOURCE_VIEW_IS_5 0
+#endif
 #include "ct_treestore.h"
 #include "ct_misc_utils.h"
 #include "ct_menu.h"
