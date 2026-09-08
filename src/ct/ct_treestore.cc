@@ -1406,6 +1406,14 @@ gint64 CtTreeStore::node_id_get(gint64 original_id/*=-1*/,
             max_node_id = curr_id;
         }
     }
+    // never reuse an id that belongs to a node present on disk but not loaded in the
+    // in-memory tree (multifile: orphaned/unreferenced node dirs are not walked at load).
+    // Reissuing such an id makes a new node collide with the orphan's directory, which
+    // later corrupts subnodes.lst (dangling reference -> crash at next startup).
+    const gint64 max_node_id_on_disk = _pCtMainWin->get_ct_storage()->get_max_node_id_on_disk();
+    if (max_node_id_on_disk > max_node_id) {
+        max_node_id = max_node_id_on_disk;
+    }
     // the minimum possible node id is 1. 0 is never a valid node id
     const gint64 new_node_id = max_node_id+1;
 

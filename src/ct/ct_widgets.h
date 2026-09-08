@@ -206,6 +206,12 @@ public:
                                                                   std::list<CtAnchoredWidget*>& widgets) const = 0;
     virtual fs::path get_embedded_filepath(const CtTreeIter& ct_tree_iter, const std::string& filename) const = 0;
 
+    // the highest node id found on disk at load time; used to prevent reusing an id
+    // that belongs to an on-disk node not currently loaded in the tree (multifile only,
+    // where orphaned/unreferenced node dirs are not walked at load). Backends that load
+    // the whole document (sqlite, xml) have no such invisible ids, so 0 is correct.
+    virtual gint64 get_max_node_id_on_disk() const { return 0; }
+
     void set_is_dry_run() { _isDryRun = true; }
 
 protected:

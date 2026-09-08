@@ -77,10 +77,13 @@ public:
 
     fs::path get_embedded_filepath(const CtTreeIter& ct_tree_iter, const std::string& filename) const override;
 
+    gint64 get_max_node_id_on_disk() const override { return _max_node_id_on_disk; }
+
 private:
     CtMainWin* const _pCtMainWin;
     CtConfig*  const _pCtConfig;
     fs::path         _dir_path;
+    gint64           _max_node_id_on_disk{0};
     mutable CtDelayedTextBufferMap _delayed_text_buffers;
     std::unordered_set<gint64> _already_queued_for_removal;
 
@@ -89,6 +92,14 @@ private:
     void _remove_disk_node_with_children(const gint64 node_id);
     void _verify_update_hierarchy(const CtTreeIter* ct_tree_iter_parent, const fs::path& dir_path);
     void _hier_try_move_existing_node_to_path(const fs::path& dir_path);
+    // scan every numeric-named node dir on disk (whether or not reachable from root via
+    // subnodes.lst); recover orphaned (unreferenced) node dirs into a synthesized
+    // "Recovered Nodes" node so their content is not lost, and record the highest node id
+    // seen on disk into _max_node_id_on_disk. Returns the number of recovered orphan roots.
+    // Notifies the user via the visible "Recovered Nodes" node (not a modal dialog).
+    gint64 _recover_orphans_on_disk();
+    void _rewrite_node_xml_unique_id(const fs::path& node_xml_path, const gint64 new_id);
+    gint64 _read_node_xml_unique_id(const fs::path& node_xml_path);
     void _write_bookmarks_to_disk(const std::list<gint64>& bookmarks_list);
     bool _nodes_to_multifile(const CtTreeIter* ct_tree_iter,
                              const fs::path& parent_dir_path,
@@ -99,4 +110,7 @@ private:
                              const std::map<gint64, gint64>* pExpoMasterReassign = nullptr,
                              const int start_offset = 0,
                              const int end_offset =-1);
+    void _nodes_to_multifile_restore_from_before_save(const CtExporting export_type,
+                                                      const fs::path& dir_before_save,
+                                                      const fs::path& dir_path);
 };

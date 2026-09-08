@@ -1,13 +1,62 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<cherrytree>
-<node name="ChatGPT" unique_id="113" master_id="0" prog_lang="custom-colors" tags="" readonly="0" nosearch_me="0" nosearch_ch="0" custom_icon_id="0" is_bold="0" foreground="" ts_creation="1761266669" ts_lastsave="1761266669">
-<rich_text>
-
-This is data copy-pasted from the ChatGPT Android App, to the SourCherry App.
-It ends up with invalid unicode characters.
-
-&#55357;&#56384; 4. Résultat
+<?xml version="1.0" encoding="UTF-8"?><cherrytree><node name="ChatGPT" unique_id="595" master_id="0" prog_lang="custom-colors" tags="" readonly="0" nosearch_me="0" nosearch_ch="0" custom_icon_id="0" is_bold="0" foreground="" ts_creation="1761266669" ts_lastsave="1761266669"><rich_text>Très bonne question &#55357;&#56399; — partons maintenant sur une estimation à 64 ans, en gardant vos 120 trimestres et un salaire moyen de 2 300 € brut/mois (soit 27 600 € par an).
 
 
+---
 
-</rich_text></node></cherrytree>
+&#55358;&#56814; 1. Rappel de la formule
+
+\text{Pension} = \text{Salaire annuel moyen} × \text{Taux de liquidation} × \frac{\text{Durée validée}}{\text{Durée requise}}
+
+Mais ici, à 64 ans, vous n’avez pas le taux plein automatique.
+Votre taux (normalement 50 %) sera minoré car vous n’avez pas le nombre de trimestres requis.
+
+
+---
+
+&#55357;&#56521; 2. Calcul du taux minoré (décote)
+
+La décote est de 1,25 % par trimestre manquant, dans la limite de 20 trimestres maximum.
+
+Vous avez 120 trimestres sur les 172 nécessaires → 52 trimestres manquants.
+Mais on applique au maximum 20 trimestres de décote.
+
+20 × 1,25 \% = 25 \%
+
+➡️ Donc, votre taux passe de 50 % à 37,5 %.
+
+
+---
+
+&#55358;&#56814; 3. Calcul de la pension
+
+27 600 × 37,5 \% × \frac{120}{172} = 27 600 × 0,375 × 0,6977 = 7 217 €
+
+
+---
+
+&#55357;&#56496; 4. Résultat
+
+Élément	Valeur
+
+Pension annuelle brute	≈ 7 220 €
+Pension mensuelle brute	≈ 602 € / mois
+Pension mensuelle nette (≈ –7 %)	≈ 560 € / mois
+
+
+
+---
+
+⚖️ 5. Comparatif avec un départ à 67 ans
+
+Âge de départ	Taux appliqué	Pension brute mensuelle	Écart
+
+64 ans	37,5 % (décote)	≈ 602 €	–200 €/mois
+67 ans	50 % (taux plein auto)	≈ 802 €	+200 €/mois
+
+
+➡️ Partir à 67 ans augmente donc votre pension d’environ +33 %.
+
+
+---
+
+Souhaitez-vous que je vous fasse une estimation globale (base + complémentaire Agirc-Arrco) pour ces deux âges afin de voir la différence de pension totale ?</rich_text></node></cherrytree>

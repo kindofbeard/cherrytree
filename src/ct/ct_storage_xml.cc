@@ -324,6 +324,12 @@ void CtStorageXml::_nodes_to_xml(CtTreeIter* ct_tree_iter,
 // Last chance for a node file we definitely can't parse.
 /*static*/std::unique_ptr<xmlpp::DomParser> CtStorageXml::get_parser_header_only(const fs::path &file_path)
 {
+    // same contract as get_parser: throw a std exception for a missing file, so callers
+    // catching std::exception never leak a Glib::Error (glibmm < 2.68 Glib::Exception
+    // does not derive from std::exception) into the Gtk signal handlers
+    if (not fs::exists(file_path)) {
+        throw std::runtime_error(fmt::format("{} missing", file_path.string()));
+    }
     auto parser = std::make_unique<xmlpp::DomParser>();
     parser->set_parser_options(xmlParserOption::XML_PARSE_HUGE);
 

@@ -202,6 +202,11 @@ bool CtStorageMultiFile::save_treestore(const fs::path& dir_path,
         error = e.what();
         return false;
     }
+    catch (Glib::Exception& e) {
+        // glibmm < 2.68: Glib::Exception does not derive from std::exception
+        error = e.what();
+        return false;
+    }
 }
 
 void CtStorageMultiFile::_verify_update_hierarchy(const CtTreeIter* ct_tree_iter_parent, const fs::path& dir_path)
@@ -212,9 +217,25 @@ void CtStorageMultiFile::_verify_update_hierarchy(const CtTreeIter* ct_tree_iter
 
     while (ct_tree_iter) {
         const gint64 node_id = ct_tree_iter.get_node_id();
-        subnodes_list.push_back(node_id);
+        const fs::path child_dir_path = dir_path / std::to_string(node_id);
 
-        _verify_update_hierarchy(&ct_tree_iter, dir_path / std::to_string(node_id));
+        if (fs::is_directory(child_dir_path)) {
+            subnodes_list.push_back(node_id);
+            _verify_update_hierarchy(&ct_tree_iter, child_dir_path);
+        }
+        else {
+            // The tree says this node lives here but its directory is missing: the node
+            // may have been reallocated at load (its physical dir kept a stale name) or
+            // its dir may have been lost externally. Listing it would create a dangling
+            // reference that crashes at the next startup, so skip it (and its subtree).
+            // The node's on-disk dir, if any, is recovered as an orphan at the next open.
+            // Note: do NOT try to move a same-named dir found elsewhere on disk into
+            // place here - with duplicated dir names that search can grab the physical
+            // dir of another loaded node, silently relocating its content under the
+            // wrong parent. (Nodes moved in the tree are already handled at write time
+            // by _nodes_to_multifile.)
+            spdlog::error("!! subnodes.lst omitting node {} : no directory at {}", node_id, child_dir_path.string());
+        }
 
         ++ct_tree_iter;
     }
@@ -304,6 +325,23 @@ void CtStorageMultiFile::_write_bookmarks_to_disk(const std::list<gint64>& bookm
     if (not bookmarks_list.empty()) {
         Glib::file_set_contents(bookmarks_filepath.string(),
                                 str::join_numbers(bookmarks_list, ","));
+    }
+}
+
+void CtStorageMultiFile::_nodes_to_multifile_restore_from_before_save(const CtExporting export_type,
+                                                                      const fs::path& dir_before_save,
+                                                                      const fs::path& dir_path)
+{
+    if (CtExporting::NONESAVE != export_type) {
+        return;
+    }
+    // restore from BEFORE_SAVE
+    for (const fs::path& file_from : fs::get_dir_entries(dir_before_save)) {
+        if (fs::is_regular_file(file_from)) {
+            const fs::path name_from = file_from.filename();
+            const fs::path file_to = dir_path / name_from;
+            fs::move_file(file_from, file_to);
+        }
     }
 }
 
@@ -406,16 +444,12 @@ bool CtStorageMultiFile::_nodes_to_multifile(const CtTreeIter* ct_tree_iter,
             }
             catch (std::exception& ex) {
                 error = fmt::format("parse {} after write: {}", xml_filepath, ex.what());
-                if (CtExporting::NONESAVE == export_type) {
-                    // restore from BEFORE_SAVE
-                    for (const fs::path& file_from : fs::get_dir_entries(dir_before_save)) {
-                        if (fs::is_regular_file(file_from)) {
-                            const fs::path name_from = file_from.filename();
-                            const fs::path file_to = dir_path / name_from;
-                            fs::move_file(file_from, file_to);
-                        }
-                    }
-                }
+                _nodes_to_multifile_restore_from_before_save(export_type, dir_before_save, dir_path);
+                return false;
+            }
+            catch (Glib::Exception& ex) {
+                error = fmt::format("parse {} after write: {}", xml_filepath, ex.what().raw());
+                _nodes_to_multifile_restore_from_before_save(export_type, dir_before_save, dir_path);
                 return false;
             }
         }
@@ -524,6 +558,253 @@ bool CtStorageMultiFile::_nodes_to_multifile(const CtTreeIter* ct_tree_iter,
     return ret_list;
 }
 
+void CtStorageMultiFile::_rewrite_node_xml_unique_id(const fs::path& node_xml_path, const gint64 new_id)
+{
+    // throws on parse error: caller decides how to handle a node.xml that won't parse
+    std::unique_ptr<xmlpp::DomParser> pParser = CtStorageXml::get_parser(node_xml_path);
+    xmlpp::Node* xml_node = pParser->get_document()->get_root_node()->get_first_child("node");
+    auto xml_element = dynamic_cast<xmlpp::Element*>(xml_node);
+    if (not xml_element) {
+        throw std::runtime_error(std::string{"missing node element in "} + node_xml_path.string());
+    }
+    xml_element->set_attribute("unique_id", std::to_string(new_id));
+    pParser->get_document()->write_to_file_formatted(node_xml_path.string());
+}
+
+gint64 CtStorageMultiFile::_read_node_xml_unique_id(const fs::path& node_xml_path)
+{
+    // throws on parse error: caller decides how to handle a node.xml that won't parse
+    std::unique_ptr<xmlpp::DomParser> pParser = CtStorageXml::get_parser(node_xml_path);
+    xmlpp::Node* xml_node = pParser->get_document()->get_root_node()->get_first_child("node");
+    auto xml_element = dynamic_cast<xmlpp::Element*>(xml_node);
+    if (not xml_element) {
+        throw std::runtime_error(std::string{"missing node element in "} + node_xml_path.string());
+    }
+    return CtStrUtil::gint64_from_gstring(xml_element->get_attribute_value("unique_id").c_str());
+}
+
+gint64 CtStorageMultiFile::_recover_orphans_on_disk()
+{
+    try {
+        auto f_is_node_dirname = [](const std::string& name)->bool{
+            if (name.empty()) return false;
+            for (const char c : name) {
+                if (c < '0' or c > '9') return false;
+            }
+            return true;
+        };
+        auto f_id_of = [](const fs::path& node_dir)->gint64{
+            return CtStrUtil::gint64_from_gstring(node_dir.filename().c_str());
+        };
+
+        // 1. collect the node dirs actually reachable from the root via subnodes.lst
+        //    (these are the ones the normal loader will walk into and load)
+        std::set<std::string> reachable_paths;
+        std::set<gint64> reachable_ids;
+        std::function<void(const fs::path&)> f_walk_reachable = [&](const fs::path& d){
+            for (const fs::path& child : CtStorageMultiFile::get_child_nodes_dirs(d)) {
+                if (fs::is_directory(child) and reachable_paths.insert(child.string()).second) {
+                    reachable_ids.insert(f_id_of(child));
+                    f_walk_reachable(child);
+                }
+            }
+        };
+        f_walk_reachable(_dir_path);
+
+        // 2. walk the whole on-disk tree: record the highest node id present (so new-node
+        //    id allocation cannot collide with an unloaded dir) and collect orphaned node
+        //    dirs (those with a node.xml but not reachable from the root)
+        std::vector<fs::path> orphan_dirs;
+        std::function<void(const fs::path&)> f_walk_all = [&](const fs::path& d){
+            for (const fs::path& p : fs::get_dir_entries(d)) {
+                if (not fs::is_directory(p)) continue;
+                const std::string name = p.filename().string();
+                if (name == BEFORE_SAVE) continue; // skip .before staging dirs
+                if (f_is_node_dirname(name)) {
+                    const gint64 id = f_id_of(p);
+                    if (id > _max_node_id_on_disk) _max_node_id_on_disk = id;
+                    if (reachable_paths.count(p.string()) == 0 and fs::is_regular_file(p / NODE_XML)) {
+                        orphan_dirs.push_back(p);
+                    }
+                }
+                f_walk_all(p);
+            }
+        };
+        f_walk_all(_dir_path);
+
+        // 3. keep only orphan roots: an orphan whose parent dir does not list it in its
+        //    subnodes.lst (the top of an orphaned subtree). Moving a root moves its whole
+        //    subtree, so nested orphans are handled implicitly.
+        std::vector<fs::path> orphan_roots;
+        for (const fs::path& orphan : orphan_dirs) {
+            const gint64 oid = f_id_of(orphan);
+            bool parent_lists{false};
+            const fs::path parent_lst = orphan.parent_path() / SUBNODES_LST;
+            if (fs::is_regular_file(parent_lst)) {
+                const std::string csv = Glib::file_get_contents(parent_lst.string());
+                for (const gint64 id : CtStrUtil::gstring_split_to_int64(csv.c_str(), ",")) {
+                    if (id == oid) { parent_lists = true; break; }
+                }
+            }
+            if (not parent_lists) orphan_roots.push_back(orphan);
+        }
+
+        if (_isDryRun or orphan_roots.empty()) {
+            return static_cast<gint64>(orphan_roots.size());
+        }
+        spdlog::debug("recovery: {} orphan root(s) found on disk", orphan_roots.size());
+
+        // 4. create the synthesized "Recovered Nodes" parent node (its id is guaranteed
+        //    free: one past the highest id anywhere on disk)
+        const gint64 recovered_parent_id = ++_max_node_id_on_disk;
+        const fs::path recovered_dir = _dir_path / std::to_string(recovered_parent_id);
+        if (g_mkdir(recovered_dir.c_str(), 0755) < 0) {
+            spdlog::error("!! recovery: mkdir failed {}", recovered_dir.string());
+            return 0;
+        }
+        {
+            xmlpp::Document xml_doc;
+            xml_doc.create_root_node(CtConst::APP_NAME);
+            xmlpp::Element* p_node = xml_doc.get_root_node()->add_child("node");
+            p_node->set_attribute("name", _("Recovered Nodes"));
+            p_node->set_attribute("unique_id", std::to_string(recovered_parent_id));
+            p_node->set_attribute("master_id", "0");
+            p_node->set_attribute("prog_lang", CtConst::RICH_TEXT_ID);
+            p_node->set_attribute("tags", "");
+            p_node->set_attribute("readonly", "0");
+            p_node->set_attribute("nosearch_me", "0");
+            p_node->set_attribute("nosearch_ch", "0");
+            p_node->set_attribute("custom_icon_id", "0");
+            p_node->set_attribute("is_bold", "0");
+            p_node->set_attribute("foreground", "");
+            p_node->set_attribute("ts_creation", "0");
+            p_node->set_attribute("ts_lastsave", "0");
+            p_node->add_child("rich_text");
+            xml_doc.write_to_file_formatted(Glib::build_filename(recovered_dir.string(), NODE_XML));
+        }
+
+        // ids already claimed by the loaded tree or by earlier recovered nodes
+        std::set<gint64> used_ids = reachable_ids;
+        used_ids.insert(recovered_parent_id);
+
+        // depth-first fixer: normalize any node in a moved subtree whose on-disk id
+        // (dir name) and node.xml unique_id disagree, or whose id collides with an
+        // already-used id. Both cases get a fresh id on disk (rewrite node.xml
+        // unique_id, rename dir) and the containing subnodes.lst is updated accordingly.
+        // Normalizing the mismatch case matters: the loader takes the in-memory node id
+        // from the node.xml unique_id, so a dir named differently is not at the path the
+        // tree computes for that node, and any later hierarchy save would drop the
+        // reference again (recovering it at every startup, forever).
+        std::function<void(const fs::path&)> f_fix_subtree_ids = [&](const fs::path& node_dir){
+            std::list<gint64> new_child_ids;
+            bool changed{false};
+            for (const fs::path& child : CtStorageMultiFile::get_child_nodes_dirs(node_dir)) {
+                if (not fs::is_directory(child)) { changed = true; continue; } // drop dangling ref
+                if (not fs::is_regular_file(child / NODE_XML)) { changed = true; continue; } // debris dir: not a node
+                const gint64 cid = f_id_of(child);
+                gint64 xcid = cid;
+                bool xml_readable{true};
+                try { xcid = _read_node_xml_unique_id(child / NODE_XML); }
+                catch (std::exception& ex) {
+                    xml_readable = false;
+                    spdlog::error("!! recovery: {} unparsable: {}", child.string(), ex.what());
+                }
+                catch (Glib::Exception& ex) {
+                    xml_readable = false;
+                    spdlog::error("!! recovery: {} unparsable: {}", child.string(), ex.what().raw());
+                }
+                fs::path cur = child;
+                gint64 final_cid = cid;
+                if (xcid != cid or used_ids.count(cid) > 0 or used_ids.count(xcid) > 0) {
+                    final_cid = ++_max_node_id_on_disk;
+                    if (xml_readable) _rewrite_node_xml_unique_id(child / NODE_XML, final_cid);
+                    const fs::path renamed = node_dir / std::to_string(final_cid);
+                    fs::move_file(child, renamed);
+                    cur = renamed;
+                    changed = true;
+                }
+                used_ids.insert(final_cid);
+                new_child_ids.push_back(final_cid);
+                f_fix_subtree_ids(cur);
+            }
+            if (changed) {
+                const fs::path lst = node_dir / SUBNODES_LST;
+                if (new_child_ids.empty()) (void)fs::remove(lst);
+                else Glib::file_set_contents(lst.string(), str::join_numbers(new_child_ids, ","));
+            }
+        };
+
+        // 5. move each orphan root under Recovered Nodes, reassigning ids on collision
+        //    or when the dir name and the node.xml unique_id disagree
+        std::list<gint64> recovered_children_ids;
+        for (const fs::path& orphan_root : orphan_roots) {
+            try {
+                const gint64 oid = f_id_of(orphan_root);
+                gint64 xid = oid;
+                bool xml_readable{true};
+                try { xid = _read_node_xml_unique_id(orphan_root / NODE_XML); }
+                catch (std::exception& ex) {
+                    xml_readable = false;
+                    spdlog::error("!! recovery: {} unparsable: {}", orphan_root.string(), ex.what());
+                }
+                catch (Glib::Exception& ex) {
+                    xml_readable = false;
+                    spdlog::error("!! recovery: {} unparsable: {}", orphan_root.string(), ex.what().raw());
+                }
+                gint64 final_id = oid;
+                if (xid != oid or used_ids.count(oid) > 0 or used_ids.count(xid) > 0) {
+                    final_id = ++_max_node_id_on_disk;
+                    if (xml_readable) _rewrite_node_xml_unique_id(orphan_root / NODE_XML, final_id);
+                }
+                used_ids.insert(final_id);
+                const fs::path dest = recovered_dir / std::to_string(final_id);
+                fs::move_file(orphan_root, dest);
+                f_fix_subtree_ids(dest);
+                recovered_children_ids.push_back(final_id);
+                spdlog::debug("recovery: {} -> {}", orphan_root.string(), dest.string());
+            }
+            catch (std::exception& ex) {
+                spdlog::error("!! recovery failed for {} : {}", orphan_root.string(), ex.what());
+            }
+            catch (Glib::Exception& ex) {
+                spdlog::error("!! recovery failed for {} : {}", orphan_root.string(), ex.what().raw());
+            }
+        }
+
+        if (recovered_children_ids.empty()) {
+            // nothing could be recovered: do not leave an empty Recovered Nodes behind
+            (void)fs::remove_all(recovered_dir);
+            return 0;
+        }
+
+        // 6. write the Recovered Nodes children list and link it into the root
+        Glib::file_set_contents(Glib::build_filename(recovered_dir.string(), SUBNODES_LST),
+                                str::join_numbers(recovered_children_ids, ","));
+        std::list<gint64> root_ids;
+        const fs::path root_lst = _dir_path / SUBNODES_LST;
+        if (fs::is_regular_file(root_lst)) {
+            const std::string csv = Glib::file_get_contents(root_lst.string());
+            for (const gint64 id : CtStrUtil::gstring_split_to_int64(csv.c_str(), ",")) root_ids.push_back(id);
+        }
+        root_ids.push_back(recovered_parent_id);
+        Glib::file_set_contents(root_lst.string(), str::join_numbers(root_ids, ","));
+
+        // the user is notified by the visible "Recovered Nodes" node appearing in the
+        // tree; we deliberately do NOT push a message through the load error/warning
+        // channel, as that would raise a modal dialog on every load until the next save
+        spdlog::info("recovery: recovered {} orphan root(s) into 'Recovered Nodes'", recovered_children_ids.size());
+        return static_cast<gint64>(recovered_children_ids.size());
+    }
+    catch (std::exception& ex) {
+        spdlog::error("!! _recover_orphans_on_disk: {}", ex.what());
+        return 0;
+    }
+    catch (Glib::Exception& ex) {
+        spdlog::error("!! _recover_orphans_on_disk: {}", ex.what().raw());
+        return 0;
+    }
+}
+
 bool CtStorageMultiFile::populate_treestore(const fs::path& dir_path, Glib::ustring& error)
 {
     try {
@@ -546,8 +827,23 @@ bool CtStorageMultiFile::populate_treestore(const fs::path& dir_path, Glib::ustr
             }
         }
 
+        // scan the whole on-disk tree for the highest node id (so new-node id allocation
+        // never collides with an unloaded/orphaned dir) and, unless this is a dry run,
+        // recover any orphaned node dirs into a synthesized "Recovered Nodes" node before
+        // the tree is built, so their content reappears instead of being lost
+        _recover_orphans_on_disk();
+
         // load node tree
-        std::list<CtTreeIter> nodes_with_duplicated_id;
+        // every non-shared loaded node is recorded here to fix duplicated unique_ids at
+        // the end of the load: among the nodes sharing an id, the one whose dir name
+        // matches the id keeps it (that is the physical dir the loader walks at the next
+        // open), the others are given fresh ids
+        struct LoadedNodeIdRecord {
+            Gtk::TreeModel::iterator iter;
+            gint64 orig_id;
+            bool dir_matches_id;
+        };
+        std::vector<LoadedNodeIdRecord> loaded_nodes_id_records;
         std::list<CtTreeIter> nodes_shared_non_master;
         std::function<void(const fs::path&, const gint64, Gtk::TreeModel::iterator)> f_nodes_from_multifile;
         f_nodes_from_multifile = [&](const fs::path& nodedir, const gint64 sequence, Gtk::TreeModel::iterator parent_iter) {
@@ -562,6 +858,9 @@ bool CtStorageMultiFile::populate_treestore(const fs::path& dir_path, Glib::ustr
             }
             catch (std::exception& ex) {
                 spdlog::error("parse {} : {} - trying first backup...", node_xml_path.string(), ex.what());
+            }
+            catch (Glib::Exception& ex) {
+                spdlog::error("parse {} : {} - trying first backup...", node_xml_path.string(), ex.what().raw());
             }
             if (not parsingOk) {
                 std::string first_backup_dir;
@@ -579,6 +878,9 @@ bool CtStorageMultiFile::populate_treestore(const fs::path& dir_path, Glib::ustr
                         }
                         catch (std::exception& ex) {
                             spdlog::error("parse {} : {} - trying backup {}...", node_xml_path.string(), ex.what(), b+2);
+                        }
+                        catch (Glib::Exception& ex) {
+                            spdlog::error("parse {} : {} - trying backup {}...", node_xml_path.string(), ex.what().raw(), b+2);
                         }
                         if (parsingOk) {
                             if (fs::exists(node_xml_path)) {
@@ -611,6 +913,15 @@ bool CtStorageMultiFile::populate_treestore(const fs::path& dir_path, Glib::ustr
                     error += "\n" + node_xml_path.string();
                     return;
                 }
+                catch (Glib::Exception& ex) {
+                    // glibmm < 2.68: Glib::Exception does not derive from std::exception;
+                    // without this catch a dangling subnodes.lst entry would throw through
+                    // the Gtk open signal handler, crashing (or hanging) the app
+                    spdlog::error("node_xml_path: {} - unrecoverable, skipping node: {}", node_xml_path.string(), ex.what().raw());
+                    if (error.empty()) error += _("The Following Nodes Could Not Be Parsed:");
+                    error += "\n" + node_xml_path.string();
+                    return;
+                }
             }
 
             xmlpp::Node* xml_node = pParser->get_document()->get_root_node()->get_first_child("node");
@@ -632,8 +943,12 @@ bool CtStorageMultiFile::populate_treestore(const fs::path& dir_path, Glib::ustr
                 _delayed_text_buffers,
                 _isDryRun,
                 nodedir.string());
-            if (has_duplicated_id and not _isDryRun) {
-                nodes_with_duplicated_id.push_back(ct_tree_store.to_ct_tree_iter(new_iter));
+            if (not _isDryRun and not is_shared_non_master) {
+                const gint64 orig_id = ct_tree_store.to_ct_tree_iter(new_iter).get_node_id();
+                loaded_nodes_id_records.push_back(LoadedNodeIdRecord{
+                    new_iter,
+                    orig_id,
+                    nodedir.filename().string() == std::to_string(orig_id)});
             }
             if (is_shared_non_master and not _isDryRun) {
                 nodes_shared_non_master.push_back(ct_tree_store.to_ct_tree_iter(new_iter));
@@ -649,8 +964,24 @@ bool CtStorageMultiFile::populate_treestore(const fs::path& dir_path, Glib::ustr
         }
         // fix duplicated ids by allocating new ids
         // new ids can be allocated only after the whole tree is parsed
-        for (CtTreeIter& ctTreeIter : nodes_with_duplicated_id) {
-            ctTreeIter.set_node_id(ct_tree_store.node_id_get());
+        // note: node_id_get() alone is not enough to pick the fresh ids because during
+        // load the storage is not yet attached to the main window, so its on-disk-max
+        // check reads a null storage - use _max_node_id_on_disk directly here
+        std::map<gint64, std::vector<LoadedNodeIdRecord*>> nodes_id_groups;
+        for (LoadedNodeIdRecord& rec : loaded_nodes_id_records) {
+            nodes_id_groups[rec.orig_id].push_back(&rec);
+        }
+        for (auto& group_pair : nodes_id_groups) {
+            std::vector<LoadedNodeIdRecord*>& group = group_pair.second;
+            if (group.size() < 2) continue;
+            auto keeper_it = std::find_if(group.begin(), group.end(), [](const LoadedNodeIdRecord* rec){ return rec->dir_matches_id; });
+            if (group.end() == keeper_it) keeper_it = group.begin();
+            for (LoadedNodeIdRecord* rec : group) {
+                if (rec == *keeper_it) continue;
+                const gint64 fresh_id = std::max(ct_tree_store.node_id_get(), _max_node_id_on_disk + 1);
+                ct_tree_store.to_ct_tree_iter(rec->iter).set_node_id(fresh_id);
+                _max_node_id_on_disk = std::max(_max_node_id_on_disk, fresh_id);
+            }
         }
         // populate shared non master nodes now that the master nodes
         // are in the tree
@@ -662,6 +993,11 @@ bool CtStorageMultiFile::populate_treestore(const fs::path& dir_path, Glib::ustr
         return true;
     }
     catch (std::exception& e) {
+        error = e.what();
+        return false;
+    }
+    catch (Glib::Exception& e) {
+        // glibmm < 2.68: Glib::Exception does not derive from std::exception
         error = e.what();
         return false;
     }

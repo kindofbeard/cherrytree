@@ -321,7 +321,7 @@ bool CtMainWin::file_open(const fs::path& filepath,
     _pCtConfig->recentDocsFilepaths.move_or_push_front(fs::canonical(filepath));
     menu_set_items_recent_documents();
 
-    if (not error_or_warning.empty()) {
+    if (not error_or_warning.empty() and not _no_gui) {
         CtDialogs::warning_dialog(str::xml_escape(error_or_warning), *this);
     }
 

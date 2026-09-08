@@ -68,6 +68,7 @@ public:
                                                           const std::string& syntax,
                                                           std::list<CtAnchoredWidget*>& widgets) const;
     fs::path get_embedded_filepath(const CtTreeIter& ct_tree_iter, const std::string& filename) const;
+    gint64 get_max_node_id_on_disk() const { return _storage ? _storage->get_max_node_id_on_disk() : 0; }
     const fs::path& get_file_path() { return _file_path; }
     time_t get_mod_time() { return _mod_time; }
     fs::path get_file_name() { return _file_path.empty() ? "" : _file_path.filename(); }
